@@ -19,6 +19,7 @@ export function createQueryBuilder<T>(result: QueryResult<T>) {
 		order: vi.fn(() => builder),
 		range: vi.fn(() => builder),
 		limit: vi.fn(() => builder),
+		single: vi.fn(() => Promise.resolve(response)),
 		then<TResult1 = typeof response, TResult2 = never>(
 			onfulfilled?: ((value: typeof response) => TResult1 | PromiseLike<TResult1>) | null,
 			onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
