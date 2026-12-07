@@ -70,7 +70,10 @@ BEGIN
 END $$;
 
 
--- Grant permissions for admin actions
-GRANT ALL PRIVILEGES ON public.admin_audit_log TO authenticated;
-GRANT ALL PRIVILEGES ON public.badges TO authenticated;
+-- Security: admin_audit_log and badges are only ever written via
+-- SECURITY DEFINER RPCs (see 20261207000001_admin_rpc_functions.sql).
+-- Signed-in users must NOT get direct table access — revoked explicitly
+-- to override Supabase's default privileges on the public schema.
+REVOKE ALL PRIVILEGES ON public.admin_audit_log FROM PUBLIC, anon, authenticated;
+REVOKE ALL PRIVILEGES ON public.badges FROM PUBLIC, anon, authenticated;
 ALTER TABLE public.users OWNER TO postgres;
