@@ -408,3 +408,65 @@ export type ListingWithDetails = ListingRow & {
 
 // Profile type (subset of UserRow used in layouts)
 export type Profile = Pick<UserRow, 'id' | 'username' | 'balance'>;
+
+// ============================================
+// NEW TABLES FOR COLOR ECONOMY PLATFORM
+// ============================================
+
+// Admin users table
+export type UserRowWithAdminFlags = Tables<'users'> & {
+  is_admin: boolean;
+};
+
+// Badge types for user behavior tracking
+type BadgeType = 'positive' | 'negative';
+
+// Badges row - tracks user behavior effects on economy
+export type BadgeRow = {
+  id: string
+  user_id: string
+  badge_type: BadgeType  // positive (reward) or negative (penalty)
+  badge_name: string  // e.g., "Moderator", "Bad Actor"
+  description: string  // e.g., "Flagged 5+ racist images correctly"
+  created_at: string
+  assigned_by: string | null  // Admin ID who assigned it
+}
+
+// Insert payload for new badges
+export type BadgeInsertPayload = {
+  user_id: string
+  badge_type: BadgeType
+  badge_name: string
+  description: string
+  created_at?: string
+  assigned_by: string | null
+}
+
+// Update payload for existing badges
+export type BadgeUpdatePayload = Partial<Omit<BadgeRow, 'id' | 'created_at'>>
+
+// Admin audit log - tracks all admin actions for transparency
+type AdminActionType = 'fine' | 'reward' | 'freeze_canvas' | 'override' | 'ban_user';
+
+export type AdminAuditLogRow = {
+  id: string
+  admin_id: string
+  action_type: AdminActionType
+  description: string  // What triggered this? What was the result?
+  target_type: 'user' | 'color' | 'canvas'
+  target_id: string  // User ID, color HEX, or canvas session ID
+  timestamp: string
+}
+
+// Insert payload for audit logs
+export type AdminAuditLogInsertPayload = {
+  admin_id: string
+  action_type: AdminActionType
+  description: string
+  target_type: 'user' | 'color' | 'canvas'
+  target_id: string
+  timestamp?: string
+}
+
+// Update payload for audit logs
+export type AdminAuditLogUpdatePayload = Partial<Omit<AdminAuditLogRow, 'id' | 'timestamp'>>
