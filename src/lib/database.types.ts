@@ -299,6 +299,12 @@ export type Database = {
 				Returns: Json;
 			};
 			expire_rentals: { Args: never; Returns: number };
+			fine_user: {
+				Args: { p_amount: number; p_reason: string; p_user_id: string };
+				Returns: Json;
+			};
+			get_admin_users: { Args: never; Returns: Json };
+			get_audit_log: { Args: { p_limit?: number }; Returns: Json };
 			get_color_price: { Args: { hex_value: string }; Returns: number };
 			list_color_for_sale: {
 				Args: {
@@ -315,6 +321,10 @@ export type Database = {
 			};
 			rename_color: {
 				Args: { p_hex_value: string; p_new_name: string; p_user_id: string };
+				Returns: Json;
+			};
+			reward_user: {
+				Args: { p_amount: number; p_reason: string; p_user_id: string };
 				Returns: Json;
 			};
 		};
