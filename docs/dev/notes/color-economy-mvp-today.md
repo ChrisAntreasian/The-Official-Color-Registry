@@ -89,8 +89,11 @@ Add RPC endpoints for:
 ### 3. Update Admin Dashboard to Call Functions
 Connect the UI buttons to actual API calls in Phase 2.
 
-### 4. Implement Admin Login/Logout
-Add auth check for the /admin route protection (currently just checks user.is_admin).
+### 4. ~~Implement Admin Login/Logout~~ ✅ Done (ticket 002)
+The `/admin` route now lives at `src/routes/admin/` (routed) with a server-side
+guard in `+layout.server.ts`: anonymous users are redirected to `/login`, and
+signed-in non-admins get a 403 via an `is_admin` lookup on `public.users`.
+Real admin data wiring is the remaining work (ticket 004).
 
 ---
 
