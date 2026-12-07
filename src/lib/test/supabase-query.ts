@@ -31,7 +31,15 @@ export function createQueryBuilder<T>(result: QueryResult<T>) {
 	return builder;
 }
 
-export function createSupabaseMock(builders: Record<string, unknown>) {
+export type RpcResult = {
+	data: unknown;
+	error: { message: string } | null;
+};
+
+export function createSupabaseMock(
+	builders: Record<string, unknown>,
+	rpcResults: Record<string, RpcResult> = {}
+) {
 	return {
 		from: vi.fn((table: string) => {
 			const builder = builders[table];
@@ -41,6 +49,15 @@ export function createSupabaseMock(builders: Record<string, unknown>) {
 			}
 
 			return builder;
+		}),
+		rpc: vi.fn((fnName: string) => {
+			const result = rpcResults[fnName];
+
+			if (!result) {
+				throw new Error(`No mock registered for rpc: ${fnName}`);
+			}
+
+			return Promise.resolve(result);
 		})
 	};
 }
