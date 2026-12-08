@@ -35,11 +35,14 @@ CREATE INDEX IF NOT EXISTS idx_badges_created_at ON public.badges(created_at DES
 
 
 -- Add is_admin column to users table (if not exists)
+-- NOTE: guard must be schema-qualified — auth.users has a `role` column
+-- (and other same-named columns), so an unqualified table_name match can
+-- make the guard fire against the wrong table and skip the ALTER (ticket 007).
 DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'is_admin'
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'is_admin'
     ) THEN
         ALTER TABLE public.users ADD COLUMN is_admin BOOLEAN DEFAULT FALSE;
     END IF;
@@ -51,7 +54,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'balance'
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'balance'
     ) THEN
         ALTER TABLE public.users ADD COLUMN balance NUMERIC DEFAULT 1000;
     END IF;
@@ -63,7 +66,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'role'
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'role'
     ) THEN
         ALTER TABLE public.users ADD COLUMN role TEXT DEFAULT 'user';
     END IF;
