@@ -1,7 +1,11 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import type { ColorRow } from '$lib/database.types';
+	import type {
+		CanvasSessionRow,
+		CanvasStroke,
+		ColorRow,
+		SaveCanvasSessionResult
+	} from '$lib/database.types';
 
 	let { data } = $props();
 
@@ -9,7 +13,9 @@
 	const CANVAS_HEIGHT = 540;
 	// Background/eraser constants only — the palette itself comes from owned colors.
 	const BACKGROUND = '#FFFFFF';
-	const UNDO_LIMIT = 20;
+	// Strokes painted with the eraser are stored with this color marker;
+	// the server skips ownership validation for it.
+	const ERASER = 'eraser';
 	const BRUSH_SIZES = [
 		{ label: 'S', size: 3 },
 		{ label: 'M', size: 8 },
@@ -19,10 +25,14 @@
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 	let ctx: CanvasRenderingContext2D | null = null;
 	let painting = $state(false);
-	let lastPoint = { x: 0, y: 0 };
-	let undoStack = $state<ImageData[]>([]);
+	let currentStroke = $state<CanvasStroke | null>(null);
 
-	const palette = $derived((data.colors ?? []) as ColorRow[]);
+	// Hexes the server refused on save — filtered out of the palette so they
+	// can't be reused until the page reloads.
+	let removedHexes = $state<string[]>([]);
+	const palette = $derived(
+		((data.colors ?? []) as ColorRow[]).filter((color) => !removedHexes.includes(color.hex))
+	);
 	let activeColor = $state('');
 
 	$effect(() => {
@@ -34,15 +44,77 @@
 	let tool = $state<'brush' | 'eraser'>('brush');
 	let brushSize = $state<number>(BRUSH_SIZES[1].size);
 
-	onMount(() => {
+	// Persisted session state (ticket 008). Saving is explicit via the
+	// Save button (not autosave) to keep RPC chatter low.
+	let strokes = $state<CanvasStroke[]>([]);
+	let sessionId = $state<string | null>(null);
+	let sessionName = $state('Untitled');
+	let saving = $state(false);
+	let saveError = $state('');
+	let saveMessage = $state('');
+
+	// Restore the most recent saved session exactly once, when data arrives.
+	let sessionRestored = false;
+	let pendingCanvasRender = false;
+
+	$effect(() => {
+		if (sessionRestored) return;
+		const session = data.canvasSession as CanvasSessionRow | null | undefined;
+		if (!session) return;
+		sessionRestored = true;
+		sessionId = session.id;
+		sessionName = session.name || 'Untitled';
+		strokes = Array.isArray(session.strokes) ? (session.strokes as unknown as CanvasStroke[]) : [];
+		pendingCanvasRender = true;
+	});
+
+	// Set up the canvas context and render pending strokes once the canvas
+	// exists (the canvas appears only after the palette effect fills it).
+	$effect(() => {
 		if (!canvasEl) return;
 		ctx = canvasEl.getContext('2d');
 		if (!ctx) return;
 		ctx.lineCap = 'round';
 		ctx.lineJoin = 'round';
+		if (pendingCanvasRender) {
+			pendingCanvasRender = false;
+			renderAll();
+		}
+	});
+
+	function strokeColor(stroke: CanvasStroke) {
+		return stroke.color === ERASER ? BACKGROUND : '#' + stroke.color;
+	}
+
+	function renderStroke(stroke: CanvasStroke) {
+		if (!ctx) return;
+		ctx.strokeStyle = strokeColor(stroke);
+		ctx.lineWidth = stroke.size;
+		const points = stroke.points;
+		if (points.length === 1) {
+			// Dot for a single-point stroke.
+			ctx.beginPath();
+			ctx.arc(points[0].x, points[0].y, stroke.size / 2, 0, Math.PI * 2);
+			ctx.fillStyle = ctx.strokeStyle;
+			ctx.fill();
+			return;
+		}
+		ctx.beginPath();
+		ctx.moveTo(points[0].x, points[0].y);
+		for (let i = 1; i < points.length; i++) {
+			ctx.lineTo(points[i].x, points[i].y);
+		}
+		ctx.stroke();
+	}
+
+	function renderAll() {
+		if (!ctx) return;
 		ctx.fillStyle = BACKGROUND;
 		ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-	});
+		for (const stroke of strokes) {
+			renderStroke(stroke);
+		}
+	}
 
 	function toCanvasPoint(event: PointerEvent) {
 		if (!canvasEl) return { x: 0, y: 0 };
@@ -53,66 +125,106 @@
 		};
 	}
 
-	function pushUndo() {
-		if (!ctx) return;
-		undoStack = [...undoStack, ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT)].slice(
-			-UNDO_LIMIT
-		);
-	}
-
-	function strokeStyle() {
-		return tool === 'eraser' ? BACKGROUND : activeColor;
-	}
-
-	function drawSegment(from: { x: number; y: number }, to: { x: number; y: number }) {
-		if (!ctx) return;
-		ctx.strokeStyle = strokeStyle();
-		ctx.lineWidth = brushSize;
-		ctx.beginPath();
-		ctx.moveTo(from.x, from.y);
-		ctx.lineTo(to.x, to.y);
-		ctx.stroke();
-	}
-
 	function handlePointerDown(event: PointerEvent) {
 		if (!canvasEl || !ctx || palette.length === 0) return;
 		if (tool === 'brush' && !activeColor) return;
 		canvasEl.setPointerCapture(event.pointerId);
-		pushUndo();
 		painting = true;
-		lastPoint = toCanvasPoint(event);
-		drawSegment(lastPoint, lastPoint);
+		const point = toCanvasPoint(event);
+		const stroke: CanvasStroke = {
+			color: tool === 'eraser' ? ERASER : activeColor,
+			size: brushSize,
+			points: [point]
+		};
+		strokes = [...strokes, stroke];
+		currentStroke = stroke;
+		renderStroke(stroke);
 	}
 
 	function handlePointerMove(event: PointerEvent) {
-		if (!painting) return;
+		if (!painting || !currentStroke) return;
 		const point = toCanvasPoint(event);
-		drawSegment(lastPoint, point);
-		lastPoint = point;
+		const from = currentStroke.points[currentStroke.points.length - 1];
+		currentStroke.points.push(point);
+		if (ctx) {
+			ctx.strokeStyle = strokeColor(currentStroke);
+			ctx.lineWidth = currentStroke.size;
+			ctx.beginPath();
+			ctx.moveTo(from.x, from.y);
+			ctx.lineTo(point.x, point.y);
+			ctx.stroke();
+		}
 	}
 
 	function handlePointerUp() {
 		painting = false;
+		currentStroke = null;
 	}
 
 	function undo() {
-		if (!ctx || undoStack.length === 0) return;
-		const snapshot = undoStack[undoStack.length - 1];
-		undoStack = undoStack.slice(0, -1);
-		ctx.putImageData(snapshot, 0, 0);
+		if (strokes.length === 0) return;
+		strokes = strokes.slice(0, -1);
+		renderAll();
 	}
 
 	function clearCanvas() {
 		if (!ctx) return;
 		if (!confirm('Clear the canvas? This cannot be redone, but you can undo.')) return;
-		pushUndo();
-		ctx.fillStyle = BACKGROUND;
-		ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+		strokes = [];
+		renderAll();
 	}
 
 	function selectColor(hex: string) {
 		activeColor = hex;
 		tool = 'brush';
+	}
+
+	async function saveSession() {
+		if (saving) return;
+		saving = true;
+		saveError = '';
+		saveMessage = '';
+
+		try {
+			const { data: result, error } = await data.supabase.rpc('save_canvas_session', {
+				session: {
+					id: sessionId,
+					name: sessionName || 'Untitled',
+					strokes
+				}
+			});
+			if (error) throw error;
+
+			const payload = result as unknown as SaveCanvasSessionResult;
+			if (!payload.success) {
+				const offenders = payload.offending ?? (payload.hex ? [payload.hex] : []);
+				if (offenders.length > 0) {
+					// Remove refused colors from the palette so they can't be reused.
+					const nextRemoved = [...removedHexes];
+					for (const hex of offenders) {
+						if (!nextRemoved.includes(hex)) {
+							nextRemoved.push(hex);
+						}
+					}
+					removedHexes = nextRemoved;
+					if (offenders.includes(activeColor)) {
+						const remaining = ((data.colors ?? []) as ColorRow[]).filter(
+							(color) => !nextRemoved.includes(color.hex)
+						);
+						activeColor = remaining[0]?.hex ?? '';
+						tool = 'brush';
+					}
+				}
+				saveError = payload.error || 'Save rejected by the server';
+			} else {
+				sessionId = payload.id ?? sessionId;
+				saveMessage = 'Saved';
+			}
+		} catch (err) {
+			saveError = err instanceof Error ? err.message : 'Failed to save drawing';
+		} finally {
+			saving = false;
+		}
 	}
 </script>
 
@@ -124,7 +236,8 @@
 	<div>
 		<h1 class="text-3xl font-bold">Draw</h1>
 		<p class="text-gray-400">
-			Paint with the colors you own. Client-side prototype — drawings are not saved.
+			Paint with the colors you own. Saving is server-verified — only currently owned colors can be
+			saved.
 		</p>
 	</div>
 
@@ -184,7 +297,7 @@
 			<div class="flex items-center gap-2">
 				<button
 					onclick={undo}
-					disabled={undoStack.length === 0}
+					disabled={strokes.length === 0}
 					class="rounded-lg bg-gray-700 px-3 py-2 text-sm text-gray-300 transition-colors hover:text-white disabled:opacity-40 disabled:hover:text-gray-300"
 				>
 					↩️ Undo
@@ -207,6 +320,35 @@
 					{tool === 'eraser' ? 'eraser' : '#' + activeColor}
 				</span>
 			</div>
+		</div>
+
+		<!-- Save bar -->
+		<div
+			class="flex flex-wrap items-center gap-3 rounded-xl border border-gray-700 bg-gray-800 p-3"
+		>
+			<label class="flex items-center gap-2 text-sm text-gray-400">
+				Name
+				<input
+					type="text"
+					bind:value={sessionName}
+					maxlength={100}
+					aria-label="Session name"
+					class="w-48 rounded-lg border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-white"
+				/>
+			</label>
+			<button
+				onclick={saveSession}
+				disabled={saving}
+				class="rounded-lg bg-purple-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-purple-500 disabled:opacity-40"
+			>
+				{saving ? 'Saving…' : '💾 Save drawing'}
+			</button>
+			{#if saveMessage}
+				<span class="text-sm text-green-400" role="status">{saveMessage}</span>
+			{/if}
+			{#if saveError}
+				<span class="text-sm text-red-400" role="alert">{saveError}</span>
+			{/if}
 		</div>
 
 		<!-- Palette: owned colors only -->
